@@ -104,7 +104,7 @@ where
                         Some(Err(err)) => {
                             if self.info.connection_type() != ConnectionType::Client {
                                 // we don't care CLI client disconnected
-                                error!("Failed to receive message: {}.", err);
+                                warn!("Connection receive stream closed: {}.", err);
                             }
                             return Err(SwbusError::connection(
                                 SwbusErrorCode::ConnectionError,
@@ -207,6 +207,53 @@ where
                 );
                 Ok(response_msg)
             }
+            ManagementRequestType::SwbusdResolvePeerSp => {
+                debug!("Received resolve_peer_sp request");
+                let endpoint_str = mgmt_request
+                    .arguments
+                    .iter()
+                    .find(|arg| arg.name == "endpoint")
+                    .map(|arg| arg.value.as_str())
+                    .ok_or_else(|| {
+                        SwbusError::input(SwbusErrorCode::InvalidArgs, "Missing 'endpoint' argument".to_string())
+                    })?;
+
+                let endpoint: std::net::SocketAddr = endpoint_str.parse().map_err(|e| {
+                    SwbusError::input(
+                        SwbusErrorCode::InvalidArgs,
+                        format!("Invalid endpoint address '{endpoint_str}': {e}"),
+                    )
+                })?;
+
+                match self.mux.resolve_peer_sp(&endpoint) {
+                    Ok(sp) => {
+                        let sp_str = sp.to_longest_path();
+                        debug!("Resolved peer SP for {}: {}", endpoint, sp_str);
+                        let response_msg = SwbusMessage::new_response(
+                            request_header,
+                            Some(self.mux.get_my_service_path()),
+                            SwbusErrorCode::Ok,
+                            "",
+                            self.mux.generate_message_id(),
+                            Some(request_response::ResponseBody::ManagementQueryResult(
+                                ManagementQueryResult { value: sp_str },
+                            )),
+                        );
+                        Ok(response_msg)
+                    }
+                    Err(e) => {
+                        let response_msg = SwbusMessage::new_response(
+                            request_header,
+                            Some(self.mux.get_my_service_path()),
+                            SwbusErrorCode::NoRoute,
+                            &format!("{e}"),
+                            self.mux.generate_message_id(),
+                            None,
+                        );
+                        Ok(response_msg)
+                    }
+                }
+            }
             _ => Err(SwbusError::input(
                 SwbusErrorCode::InvalidArgs,
                 format!("Invalid management request: {:?}", mgmt_request),
@@ -272,7 +319,7 @@ mod tests {
         let message_stream = stream::iter(vec![]);
 
         let mux = Arc::new(SwbusMultiplexer::new(vec![route_config]));
-        let conn_store = Arc::new(SwbusConnStore::new(mux.clone()));
+        let conn_store = Arc::new(SwbusConnStore::new(mux.clone(), "127.0.0.1".parse().unwrap()));
 
         let conn_info = Arc::new(SwbusConnInfo::new_server(
             ConnectionType::InCluster,
@@ -309,7 +356,7 @@ mod tests {
         };
 
         let mux = Arc::new(SwbusMultiplexer::new(vec![route_config]));
-        let conn_store = Arc::new(SwbusConnStore::new(mux.clone()));
+        let conn_store = Arc::new(SwbusConnStore::new(mux.clone(), "127.0.0.1".parse().unwrap()));
 
         let conn_info = Arc::new(SwbusConnInfo::new_server(
             ConnectionType::InCluster,
@@ -336,7 +383,7 @@ mod tests {
         let message_stream = stream::iter(vec![]);
 
         let mux = Arc::new(SwbusMultiplexer::new(vec![route_config]));
-        let conn_store = Arc::new(SwbusConnStore::new(mux.clone()));
+        let conn_store = Arc::new(SwbusConnStore::new(mux.clone(), "127.0.0.1".parse().unwrap()));
 
         let conn_info = Arc::new(SwbusConnInfo::new_server(
             ConnectionType::InCluster,

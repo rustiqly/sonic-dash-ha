@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use swss_common::{FieldValues, KeyOpFieldValues, KeyOperation};
 
 /// An in-memory copy of a table.
-/// We keep a copy so that we can skip update if there is no change. The cache is established from the previous
-/// request sent to the Producer. If the Producer is restarted, the cache will be empty.
+/// The consumer bridge uses this to merge incremental updates into complete entries and skip duplicate notifications.
+/// The cache is established from updates read from the consumer table and is empty after the bridge restarts.
 #[derive(Default)]
 pub(crate) struct TableCache(HashMap<String, FieldValues>);
 
@@ -39,26 +39,30 @@ impl TableCache {
             }
         }
     }
+}
 
-    /// Replace the cached entry with the provided kfv.
-    /// Returns false if operation is SET and field values are the same as cached ones.
-    /// For Del it always return true because the local cache is cleared after restart.
-    fn replace_kfv(&mut self, kfv: KeyOpFieldValues) -> bool {
-        match kfv.operation {
-            KeyOperation::Set => {
-                let field_values = self.0.entry(kfv.key.clone()).or_default();
+#[cfg(test)]
+mod tests {
+    use swss_common::{CxxString, DbConnector, FieldValues, KeyOpFieldValues};
+    use swss_common_testing::{random_fvs, random_kfv, Redis};
 
-                if kfv.field_values == *field_values {
-                    return false;
-                }
+    #[test]
+    fn async_helper_shares_the_consumers_types_and_serde() {
+        let _: fn(&Redis) -> DbConnector = Redis::db_connector;
+        let _: FieldValues = random_fvs();
+        let _: KeyOpFieldValues = random_kfv();
 
-                *field_values = kfv.field_values;
-                true
-            }
-            KeyOperation::Del => {
-                self.0.remove(&kfv.key);
-                true
-            }
-        }
+        let value = CxxString::new("shared async value");
+        let encoded = serde_json::to_string(&value).unwrap();
+        assert_eq!(serde_json::from_str::<CxxString>(&encoded).unwrap(), value);
+    }
+
+    #[tokio::test]
+    async fn async_connector_uses_the_shared_tokio_runtime() {
+        let redis = Redis::start();
+        let mut db = DbConnector::new_unix_async(0, &redis.sock, 1_000).await.unwrap();
+        let value = CxxString::new("hello, world!");
+        db.set_async("greeting", &value).await.unwrap();
+        assert_eq!(db.get_async("greeting").await.unwrap().unwrap(), value);
     }
 }

@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Ok};
 use clap::Parser;
-use sonic_common::log;
+use sonic_common::log::{self, FileLogConfig};
 use sonic_common::SonicDbTable;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::{
@@ -31,6 +31,8 @@ use lazy_static::lazy_static;
 use sonic_dash_api_proto::{ha_scope_config::HaScopeConfig, ha_set_config::HaSetConfig};
 use std::any::Any;
 
+use crate::db_structs::DashFlowSyncSessionTable;
+
 lazy_static! {
     static ref DPU_SLOT_ID: Mutex<u8> = Mutex::new(0);
 }
@@ -46,7 +48,16 @@ struct Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    if let Err(e) = log::init("hamgrd", true) {
+    if let Err(e) = log::init(
+        "hamgrd",
+        true,
+        Some(FileLogConfig {
+            log_file_path: format!("/var/log/dash-ha/hamgrd-dpu{}.rec", args.slot_id as u8),
+            max_file_size_bytes: 1 << 26,
+            max_file_count: usize::MAX,
+            targets: vec!["hamgrd-recorder".to_string()],
+        }),
+    ) {
         eprintln!("Failed to initialize logging: {e}");
     }
 
@@ -149,9 +160,14 @@ async fn spawn_producer_bridges(edge_runtime: Arc<SwbusEdgeRuntime>, dpu: &Dpu) 
     let handle = spawn_zmq_producer_bridge::<DashHaSetTable>(edge_runtime.clone(), &zmq_endpoint).await?;
     handles.push(handle);
 
-    // Spawn DASH_HA_SCOPE_TABLE zmq producer bridge for ha-set actor
+    // Spawn DASH_HA_SCOPE_TABLE zmq producer bridge for ha-scope actor
     // Has service path swss-common-bridge/DASH_HA_SCOPE_TABLE.
     let handle = spawn_zmq_producer_bridge::<DashHaScopeTable>(edge_runtime.clone(), &zmq_endpoint).await?;
+    handles.push(handle);
+
+    // Spawn DASH_FLOW_SYNC_SESSION_TABLE zmq producer bridge for ha-scope actor
+    // Has service path swss-common-bridge/DASH_FLOW_SYNC_SESSION_TABLE
+    let handle = spawn_zmq_producer_bridge::<DashFlowSyncSessionTable>(edge_runtime.clone(), &zmq_endpoint).await?;
     handles.push(handle);
 
     let handle = spawn_vanilla_producer_bridge::<VnetRouteTunnelTable>(edge_runtime.clone()).await?;
